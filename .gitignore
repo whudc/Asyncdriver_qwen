@@ -1,0 +1,15 @@
+map_v2/
+training_log/
+llama2/tensorboard/
+llama2/output/
+llama2/data/
+llama2/__pycache__/
+llama2/llama2_cache/
+llama2/llama-2-13b-chat-hf/
+*.arrow
+*.pyc
+.vscode/
+data/
+AsyncDriver.zip
+
+
