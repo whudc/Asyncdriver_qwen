@@ -456,7 +456,7 @@ def main():
     print('================== torch dtype ===============')
     print(torch_dtype)
     print('==================\n\n')
-    print(int(os.environ.get("LOCAL_RANK")))
+    print(int(os.environ.get("LOCAL_RANK", 0)))
     torch_dtype = torch.float16
     model = LlamaForCausalLM.from_pretrained(
         model_args.model_name_or_path,
@@ -827,6 +827,8 @@ def main():
         trainer.log_metrics("eval", metrics)
         trainer.save_metrics("eval", metrics)
 
-  
+
+
+
 if __name__ == "__main__":
     main()

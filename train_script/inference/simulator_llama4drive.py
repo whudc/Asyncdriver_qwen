@@ -80,8 +80,8 @@ DATASET_PARAMS = [
     f'+planner.{PLANNER}.short_ins={args.short_ins}',
     f'scenario_filter.scenario_types=[{case_type[args.type]}]',
     'scenario_filter.num_scenarios_per_type=20',
-    "hydra.searchpath=[pkg://nuplan.planning.script.config.common, pkg://nuplan.planning.script.experiments]",
-    #"hydra.searchpath=[file:///abspath/to/asyncdriver/nuplan/planning/script/config/common, file:///abspath/to/asyncdriver/nuplan/planning/script/experiments]",
+    # "hydra.searchpath=[pkg://nuplan.planning.script.config.common, pkg://nuplan.planning.script.experiments]",
+    "hydra.searchpath=[file:///data/DC/AsyncDriver/nuplan/planning/script/config/common, file:///data/DC/AsyncDriver/nuplan/planning/script/experiments]",
 ]
 
 # Name of the experiment

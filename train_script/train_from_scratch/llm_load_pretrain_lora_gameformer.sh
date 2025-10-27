@@ -14,7 +14,7 @@ deepspeed --include=localhost:$1 --master_port $MASTER_PORT  llama2/sft_llama4dr
 --enable_lora True \
 --ins_wo_stop True \
 --lora_r 8 \
---per_device_train_batch_size 10 \
+--per_device_train_batch_size 64 \
 --per_device_eval_batch_size 1 \
 --do_train \
 --use_fast_tokenizer False \
@@ -44,7 +44,7 @@ deepspeed --include=localhost:$1 --master_port $MASTER_PORT  llama2/sft_llama4dr
 --map_input_size 256 \
 --deepspeed ${root_dir}/ds_config.json \
 --ddp_timeout 18000000 \
---gameformer_ckpt training_log/Exp_ckpt/model_epoch_49_valADE_1.1286.pth \
+--gameformer_ckpt training_log/Exp_ckpt/model_epoch_48_valADE_1.1187.pth \
 --lora_ckpt llama2/output/mix_driveqa_decision/adapter_model.bin \
 # # debug
 # --max_train_samples 200 \

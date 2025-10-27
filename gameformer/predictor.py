@@ -3,8 +3,150 @@ try:
     from .predictor_modules import *
 except:
     from predictor_modules import *
+from typing import List, Optional
+
+class FourierEmbedding(nn.Module):
+    def __init__(self, input_dim: int, hidden_dim: int, num_freq_bands: int) -> None:
+        super(FourierEmbedding, self).__init__()
+        self.input_dim = input_dim
+        self.hidden_dim = hidden_dim
+
+        self.freqs = nn.Embedding(input_dim, num_freq_bands) if input_dim != 0 else None
+        self.mlps = nn.ModuleList(
+            [
+                nn.Sequential(
+                    nn.Linear(num_freq_bands * 2 + 1, hidden_dim),
+                    nn.LayerNorm(hidden_dim),
+                    nn.ReLU(inplace=True),
+                    nn.Linear(hidden_dim, hidden_dim),
+                )
+                for _ in range(input_dim)
+            ]
+        )
+        self.to_out = nn.Sequential(
+            nn.LayerNorm(hidden_dim),
+            nn.ReLU(inplace=True),
+            nn.Linear(hidden_dim, hidden_dim),
+        )
+
+    def forward(
+        self,
+        continuous_inputs: Optional[torch.Tensor],
+    ) -> torch.Tensor:
+        x = continuous_inputs.unsqueeze(-1) * self.freqs.weight * 2 * math.pi
+        x = torch.cat([x.cos(), x.sin(), continuous_inputs.unsqueeze(-1)], dim=-1)
+        continuous_embs: List[Optional[torch.Tensor]] = [None] * self.input_dim
+        for i in range(self.input_dim):
+            continuous_embs[i] = self.mlps[i](x[..., i, :])
+        x = torch.stack(continuous_embs).sum(dim=0)
+        return self.to_out(x)
+
+class PointsEncoder(nn.Module):
+    def __init__(self, feat_channel, encoder_channel):
+        super().__init__()
+        self.encoder_channel = encoder_channel
+        self.first_mlp = nn.Sequential(
+            nn.Linear(feat_channel, 128),
+            nn.BatchNorm1d(128),
+            nn.ReLU(inplace=True),
+            nn.Linear(128, 256),
+        )
+        self.second_mlp = nn.Sequential(
+            nn.Linear(512, 256),
+            nn.BatchNorm1d(256),
+            nn.ReLU(inplace=True),
+            nn.Linear(256, self.encoder_channel),
+        )
+
+    def forward(self, x, mask=None):
+        """
+        x : B M 3
+        mask: B M
+        -----------------
+        feature_global : B C
+        """
+
+        bs, n, _ = x.shape
+        device = x.device
+
+        # print(x[mask].shape)
+        x_valid = self.first_mlp(x[mask])  # B n 256
+        x_features = torch.zeros(bs, n, 256, device=device)
+        x_features[mask] = x_valid
+
+        pooled_feature = x_features.max(dim=1)[0]
+        x_features = torch.cat(
+            [x_features, pooled_feature.unsqueeze(1).repeat(1, n, 1)], dim=-1
+        )
 
 
+        x_features_valid = self.second_mlp(x_features[mask])
+        res = torch.zeros(bs, n, self.encoder_channel, device=device)
+        res[mask] = x_features_valid
+
+        res = res.max(dim=1)[0]
+        return res
+
+
+class ReflineEncoder(nn.Module):
+    def __init__(self, dim):
+        super().__init__()
+        self.r_pos_emb = FourierEmbedding(3, dim, 64)
+        self.r_encoder = PointsEncoder(6, dim)
+
+    def forward(self, ref_data):
+        r_position = ref_data["position"]  # [B, R, P, 3]
+        r_vector = ref_data["vector"]      # [B, R, P, 2]
+        r_orientation = ref_data["orientation"]
+        r_valid_mask = ref_data["valid_mask"]
+
+        bs, R, P, _ = r_position.shape
+        r_valid_mask = r_valid_mask.view(bs * R, P)
+
+        # 组合几何特征
+        r_feature = torch.cat([
+            r_position - r_position[..., 0:1, :2],
+            r_vector,
+            torch.stack([r_orientation.cos(), r_orientation.sin()], dim=-1)
+        ], dim=-1)
+        r_feature = r_feature.reshape(bs * R, P, -1)
+
+        # 提取每条参考线的全局embedding
+        r_emb = self.r_encoder(r_feature, r_valid_mask).view(bs, R, -1)
+
+        # 加上位置embedding
+        r_pos = torch.cat([r_position[:, :, 0], r_orientation[:, :, 0, None]], dim=-1)
+        r_emb = r_emb + self.r_pos_emb(r_pos)
+        return r_emb  # [B, R, D]
+
+
+
+class SafeTransformerEncoderLayer(nn.TransformerEncoderLayer):
+    def forward(self, src, src_mask=None, src_key_padding_mask=None):
+        # 手动实现前向传播，添加安全检查
+        src = self.norm1(src + self._sa_block(src, src_mask, src_key_padding_mask))
+        src = self.norm2(src + self._ff_block(src))
+        return src
+    
+    def _sa_block(self, x, attn_mask, key_padding_mask):
+        # 安全的自注意力块
+        x, attn_weights = self.self_attn(
+            x, x, x,
+            attn_mask=attn_mask,
+            key_padding_mask=key_padding_mask,
+            need_weights=True
+        )
+        # 检查注意力权重
+        if torch.isnan(attn_weights).any():
+            print("NaN in attention weights, applying fix")
+            attn_weights = torch.nan_to_num(attn_weights, nan=0.0)
+        
+        return self.dropout1(x)
+    
+    def _ff_block(self, x):
+        x = self.linear2(self.dropout(self.activation(self.linear1(x))))
+        return self.dropout2(x)
+    
 class Encoder(nn.Module):
     def __init__(self, dim=256, layers=6, heads=8, dropout=0.1):
         super(Encoder, self).__init__()
@@ -16,34 +158,57 @@ class Encoder(nn.Module):
         self.ego_encoder = AgentEncoder(agent_dim=7)
         self.lane_encoder = VectorMapEncoder(self._lane_feature, self._lane_len)
         self.crosswalk_encoder = VectorMapEncoder(self._crosswalk_feature, self._crosswalk_len)
-        attention_layer = nn.TransformerEncoderLayer(d_model=dim, nhead=heads, dim_feedforward=dim*4,
-                                                     activation=F.gelu, dropout=dropout, batch_first=True)
+        # attention_layer = nn.TransformerEncoderLayer(d_model=dim, nhead=heads, dim_feedforward=dim*4,
+        #                                              activation='relu', dropout=dropout, batch_first=True,
+        #                                              layer_norm_eps=1e-5)
+        self.refline_encoder = ReflineEncoder(dim)
+        attention_layer = SafeTransformerEncoderLayer(d_model=dim, nhead=heads, dim_feedforward=dim*4,
+                                                     activation='relu', dropout=dropout, batch_first=True,
+                                                     layer_norm_eps=1e-5)
         self.fusion_encoder = nn.TransformerEncoder(attention_layer, layers, enable_nested_tensor=False)
+       
+
+    # 临时修改fusion_encoder的前向传播
+    # def debug_forward(self, scene, mask):
+    #     print(f"Input to transformer - mean: {scene.mean()}, std: {scene.std()}")
+    #     print(f"mask shape: {mask.shape}, mask sum: {mask.sum()}")
+    #     # 逐层检查
+    #     x = scene
+    #     for i, layer in enumerate(self.fusion_encoder.layers):
+    #         x = layer(x, src_key_padding_mask=mask)
+    #         print(f"Layer {i} output - mean: {x.mean()}, std: {x.std()}, NaN: {torch.isnan(x).any()}")
+    #         if torch.isnan(x).any():
+    #             print(f"NaN first appeared in layer {i}")
+    #             break
+    #     return x
+
 
     def forward(self, inputs):
         # agents
         ego = inputs['ego_agent_past']
         neighbors = inputs['neighbor_agents_past']
+        ref_lines = inputs['ref_lines']
         actors = torch.cat([ego[:, None, :, :5], neighbors[..., :5]], dim=1)
-
+        
         # agent encoding
         encoded_ego = self.ego_encoder(ego)
         encoded_neighbors = [self.agent_encoder(neighbors[:, i]) for i in range(neighbors.shape[1])]
         encoded_actors = torch.stack([encoded_ego] + encoded_neighbors, dim=1)
         actors_mask = torch.eq(actors[:, :, -1].sum(-1), 0)
-
         # vector maps
         map_lanes = inputs['map_lanes']
         map_crosswalks = inputs['map_crosswalks']
-
         # map encoding
         encoded_map_lanes, lanes_mask = self.lane_encoder(map_lanes)
         encoded_map_crosswalks, crosswalks_mask = self.crosswalk_encoder(map_crosswalks)
-
+        # refline encoding
+        encoded_reflines = self.refline_encoder(ref_lines)
         # attention fusion encoding
         scene = torch.cat([encoded_actors, encoded_map_lanes, encoded_map_crosswalks], dim=1)
         mask = torch.cat([actors_mask, lanes_mask, crosswalks_mask], dim=1)
 
+        # encoding = self.fusion_encoder(scene, src_key_padding_mask=mask)
+        # encoding = self.debug_forward(scene, mask)
         encoding = self.fusion_encoder(scene, src_key_padding_mask=mask)
 
         # outputs
@@ -51,7 +216,8 @@ class Encoder(nn.Module):
             'actors': actors,
             'encoding': encoding,
             'mask': mask,
-            'route_lanes': inputs['route_lanes']
+            'route_lanes': inputs['route_lanes'],
+            'ref_emb': encoded_reflines
         }
 
         return encoder_outputs
@@ -62,23 +228,33 @@ class Decoder(nn.Module):
         super(Decoder, self).__init__()
         self.levels = levels
         future_encoder = FutureEncoder()
-
+        self.use_ref = True
         # initial level
-        self.initial_predictor = InitialPredictionDecoder(modalities, neighbors)
+        if self.use_ref:
+            self.initial_predictor = InitialPredictionRefDecoder(modalities, neighbors)
+        else:
+            self.initial_predictor = InitialPredictionDecoder(modalities, neighbors)
 
         # level-k reasoning
-        self.interaction_stage = nn.ModuleList([InteractionDecoder(modalities, future_encoder) for _ in range(levels)])
+        if self.use_ref:
+            self.interaction_stage = nn.ModuleList([InteractionRefDecoder(modalities, future_encoder) for _ in range(levels)])
+        else:
+            self.interaction_stage = nn.ModuleList([InteractionDecoder(modalities, future_encoder) for _ in range(levels)])
 
     def forward(self, encoder_outputs, llm_feature=None):
         decoder_outputs = {}
         current_states = encoder_outputs['actors'][:, :, -1] # 1 21(ego+agents) 5(xyzvxvy)
         encoding, mask = encoder_outputs['encoding'], encoder_outputs['mask']
+        ref_emb = encoder_outputs['ref_emb']
         if llm_feature is not None:
             mask = torch.cat([mask, torch.zeros_like(llm_feature[...,0])], dim=1)
             encoding = torch.cat([encoding, llm_feature], dim=1)
 
         # level 0 decode
-        last_content, last_level, last_score = self.initial_predictor(current_states, encoding, mask)
+        if self.use_ref:
+            last_content, last_level, last_score = self.initial_predictor(current_states, encoding, mask, ref_emb=ref_emb)
+        else:
+            last_content, last_level, last_score = self.initial_predictor(current_states, encoding, mask)
         # query_content, predictions, scores
         decoder_outputs['level_0_interactions'] = last_level
         decoder_outputs['level_0_scores'] = last_score
@@ -86,7 +262,10 @@ class Decoder(nn.Module):
         # level k reasoning
         for k in range(1, self.levels+1):
             interaction_decoder = self.interaction_stage[k-1]
-            last_content, last_level, last_score = interaction_decoder(current_states, last_level, last_score, last_content, encoding, mask)
+            if self.use_ref:
+                last_content, last_level, last_score = interaction_decoder(current_states, last_level, last_score, last_content, encoding, mask, ref_emb=ref_emb)
+            else:
+                last_content, last_level, last_score = interaction_decoder(current_states, last_level, last_score, last_content, encoding, mask)
             decoder_outputs[f'level_{k}_interactions'] = last_level
             decoder_outputs[f'level_{k}_scores'] = last_score
         

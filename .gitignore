@@ -6,10 +6,15 @@ llama2/data/
 llama2/__pycache__/
 llama2/llama2_cache/
 llama2/llama-2-13b-chat-hf/
+dataset_cache/
 *.arrow
 *.pyc
 .vscode/
 data/
 AsyncDriver.zip
+simulation_save_root_path/
+*.csv
+*.pth
+ckpt/
 
 

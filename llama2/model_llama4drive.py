@@ -1190,12 +1190,18 @@ class LlamaForCausalLM(LlamaPreTrainedModel):
             map_feats = map_feats.to(self.map_adapter.weight.dtype)
         if ego_agent_past is not None:
             assert map_feats is None
+            ego_agent_past = ego_agent_past.to(self.map_adapter.weight.dtype)
+            neighbor_agents_past = neighbor_agents_past.to(self.map_adapter.weight.dtype)
+            map_lanes = map_lanes.to(self.map_adapter.weight.dtype)
+            map_crosswalks = map_crosswalks.to(self.map_adapter.weight.dtype)
+            route_lanes = route_lanes.to(self.map_adapter.weight.dtype)
+
             raw_map_vector = {
-                'ego_agent_past': ego_agent_past.to(self.map_adapter.weight.dtype), #[1, 21, 7]
-                'neighbor_agents_past': neighbor_agents_past.to(self.map_adapter.weight.dtype),
-                'map_lanes': map_lanes.to(self.map_adapter.weight.dtype), # [16, 40, 50, 7]
-                'map_crosswalks': map_crosswalks.to(self.map_adapter.weight.dtype),
-                'route_lanes': route_lanes.to(self.map_adapter.weight.dtype), # [16, 10, 50, 3]
+                'ego_agent_past': ego_agent_past, #[1, 21, 7]
+                'neighbor_agents_past': neighbor_agents_past,
+                'map_lanes': map_lanes, # [16, 40, 50, 7]
+                'map_crosswalks': map_crosswalks,
+                'route_lanes': route_lanes, # [16, 10, 50, 3]
             }
             encoder_outputs = self.map_encoder(raw_map_vector)
             map_feats, map_masks = encoder_outputs['encoding'], encoder_outputs['mask']
@@ -1224,8 +1230,11 @@ class LlamaForCausalLM(LlamaPreTrainedModel):
         ego_plan = None
         level_k_outputs = None
         hidden_states = outputs[0]
-
-        if cur_iter.index % self.llm_inf_step != 0:
+        if isinstance(cur_iter, int):
+            cur_iter = cur_iter
+        else:
+            cur_iter = getattr(cur_iter, "index", 0)
+        if cur_iter % self.llm_inf_step != 0:
             hidden_states = self.prev_hidden_states
         else:
             self.prev_hidden_states = hidden_states

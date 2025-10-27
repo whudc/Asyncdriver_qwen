@@ -1,6 +1,6 @@
 CUDA_VISIBLE_DEVICES=$1 python train_script/inference/simulator_llama4drive.py \
---planner path/to/ckpt \
---base_model path/to/llama-2-13b-chat-hf \
+--planner ckpt \
+--base_model llama2/llama-2-13b-chat-hf \
 --planner_type llama4drive_lora_ins_wo_stop \
 --save_dir asyncdriver_inter_$3 \
 --ins_wo_stop \

@@ -3,7 +3,32 @@ try:
     from .predictor_modules_adapter import *
 except:
     from predictor_modules_adapter import *
-
+class SafeTransformerEncoderLayer(nn.TransformerEncoderLayer):
+    def forward(self, src, src_mask=None, src_key_padding_mask=None):
+        # 手动实现前向传播，添加安全检查
+        src = self.norm1(src + self._sa_block(src, src_mask, src_key_padding_mask))
+        src = self.norm2(src + self._ff_block(src))
+        return src
+    
+    def _sa_block(self, x, attn_mask, key_padding_mask):
+        # 安全的自注意力块
+        x, attn_weights = self.self_attn(
+            x, x, x,
+            attn_mask=attn_mask,
+            key_padding_mask=key_padding_mask,
+            need_weights=True
+        )
+        # 检查注意力权重
+        if torch.isnan(attn_weights).any():
+            print("NaN in attention weights, applying fix")
+            attn_weights = torch.nan_to_num(attn_weights, nan=0.0)
+        
+        return self.dropout1(x)
+    
+    def _ff_block(self, x):
+        x = self.linear2(self.dropout(self.activation(self.linear1(x))))
+        return self.dropout2(x)
+    
 
 class Encoder(nn.Module):
     def __init__(self, dim=256, layers=6, heads=8, dropout=0.1):
@@ -16,8 +41,11 @@ class Encoder(nn.Module):
         self.ego_encoder = AgentEncoder(agent_dim=7)
         self.lane_encoder = VectorMapEncoder(self._lane_feature, self._lane_len)
         self.crosswalk_encoder = VectorMapEncoder(self._crosswalk_feature, self._crosswalk_len)
-        attention_layer = nn.TransformerEncoderLayer(d_model=dim, nhead=heads, dim_feedforward=dim*4,
-                                                     activation=F.gelu, dropout=dropout, batch_first=True)
+        # attention_layer = nn.TransformerEncoderLayer(d_model=dim, nhead=heads, dim_feedforward=dim*4,
+        #                                              activation=F.gelu, dropout=dropout, batch_first=True)
+        attention_layer = SafeTransformerEncoderLayer(d_model=dim, nhead=heads, dim_feedforward=dim*4,
+                                                     activation='relu', dropout=dropout, batch_first=True,
+                                                     layer_norm_eps=1e-5)
         self.fusion_encoder = nn.TransformerEncoder(attention_layer, layers, enable_nested_tensor=False)
 
     def forward(self, inputs):

@@ -149,6 +149,55 @@ class InitialPredictionDecoder(nn.Module):
 
         return query_content, predictions, scores
 
+class InitialPredictionRefDecoder(nn.Module):
+    def __init__(self, modalities, neighbors, dim=256, ref_dim=256):
+        super(InitialPredictionRefDecoder, self).__init__()
+        self._modalities = modalities
+        self._agents = neighbors + 1
+
+        self.multi_modal_query_embedding = nn.Embedding(modalities, dim)
+        self.query_encoder = CrossTransformer()
+        self.predictor = GMMPredictor()
+        self.register_buffer('modal', torch.arange(modalities).long())
+
+        self.ref_proj = nn.Linear(ref_dim, dim)
+        self.query_fuse = nn.Linear(dim * 2, dim)  # 融合参考线特征
+
+    def forward(self, current_states, encoding, mask, ref_emb=None):
+        """
+        current_states: [B, N, F]
+        encoding: [B, M, D]
+        mask: [B, M]
+        ref_emb: [B, R, D] (可选)
+        """
+        N = self._agents
+
+        # 多模态查询初始化
+        multi_modal_query = self.multi_modal_query_embedding(self.modal)  # [M, D]
+        base_query = encoding[:, :N, None, :] + multi_modal_query[None, None, :, :]  # [B, N, M, D]
+        # print("InitialPredictionRefDecoder - base_query before ref:", base_query.shape)
+
+        # === 引入参考线引导 ===
+        if ref_emb is not None:
+            # 聚合参考线 (可以用 mean / attention)
+            ref_context = ref_emb.mean(dim=1)  # [B, D]
+            ref_context = self.ref_proj(ref_context)  # [B, D]
+            ref_context = ref_context[:, None, None, :].expand(-1, N, self._modalities, -1)
+            base_query = self.query_fuse(torch.cat([base_query, ref_context], dim=-1))
+        # print("InitialPredictionRefDecoder - base_query:", base_query.shape)
+        # === query 编码 ===
+        query_content = torch.stack([
+            self.query_encoder(base_query[:, i], encoding, encoding, mask)
+            for i in range(N)
+        ], dim=1)  # [B, N, M, D]
+        # print("InitialPredictionRefDecoder - query_content:", query_content.shape)
+
+        # === 预测 ===
+        predictions, scores = self.predictor(query_content)  # [B, N, M, T, 4], [B, N, M]
+        predictions[..., :2] += current_states[:, :N, None, None, :2]
+
+        return query_content, predictions, scores
+
 
 class InteractionDecoder(nn.Module):
     def __init__(self, modalities, future_encoder):
@@ -170,6 +219,64 @@ class InteractionDecoder(nn.Module):
 
         query = last_content + multi_futures #[16, 11, 6, 256]
         query_content = torch.stack([self.query_encoder(query[:, i], encoding, encoding, mask) for i in range(N)], dim=1)
+        trajectories, scores = self.decoder(query_content)
+        trajectories[..., :2] += current_states[:, :N, None, None, :2]
+
+        return query_content, trajectories, scores
+
+class InteractionRefDecoder(nn.Module):
+    def __init__(self, modalities, future_encoder, dim=256, ref_dim=256):
+        super(InteractionRefDecoder, self).__init__()
+        self.modalities = modalities
+        self.interaction_encoder = SelfTransformer()
+        self.query_encoder = CrossTransformer()
+        self.future_encoder = future_encoder
+        self.decoder = GMMPredictor()
+
+        # === 新增参考线相关模块 ===
+        self.ref_proj = nn.Linear(ref_dim, dim)
+        self.query_fuse = nn.Linear(dim * 2, dim)
+
+    def forward(self, current_states, actors, scores, last_content, encoding, mask, ref_emb=None):
+        """
+        Args:
+            current_states: [B, N, F]
+            actors: [B, N, M, T, 4]   (上一步的多模态预测轨迹)
+            scores: [B, N, M]
+            last_content: [B, N, M, D]
+            encoding: [B, L, D]
+            mask: [B, L]
+            ref_emb: [B, R, D]  (可选参考线特征)
+        """
+        B, N = actors.shape[:2]
+
+        # === Step 1: 融合多模态未来轨迹 ===
+        multi_futures = self.future_encoder(actors[..., :2], current_states[:, :N])  # [B, N, M, D]
+        futures = (multi_futures * scores.softmax(-1).unsqueeze(-1)).mean(dim=2)     # [B, N, D]
+
+        # === Step 2: 交互建模 ===
+        interaction = self.interaction_encoder(futures, mask[:, :N])  # [B, N, D]
+        encoding = torch.cat([interaction, encoding], dim=1)
+        mask = torch.cat([mask[:, :N], mask], dim=1)
+
+        # === Step 3: 构建 query（加入参考线引导）===
+        query = last_content + multi_futures  # [B, N, M, D]
+
+        if ref_emb is not None:
+            # 聚合参考线
+            ref_context = ref_emb.mean(dim=1)  # [B, D]
+            ref_context = self.ref_proj(ref_context)  # [B, D]
+            ref_context = ref_context[:, None, None, :].expand(-1, N, self.modalities, -1)  # [B, N, M, D]
+
+            # 融合参考线信息
+            query = self.query_fuse(torch.cat([query, ref_context], dim=-1))  # [B, N, M, D]
+
+        # === Step 4: Query 编码与预测 ===
+        query_content = torch.stack([
+            self.query_encoder(query[:, i], encoding, encoding, mask)
+            for i in range(N)
+        ], dim=1)  # [B, N, M, D]
+
         trajectories, scores = self.decoder(query_content)
         trajectories[..., :2] += current_states[:, :N, None, None, :2]
 

@@ -1,7 +1,8 @@
-# !bin/bash
-export NUPLAN_MAPS_ROOT=/data/DC/dataset/nuPlan/maps
-export NUPLAN_DATA_ROOT=/data/DC/dataset/nuPlan/dataset
-export NUPLAN_EXP_ROOT=/data/DC/dataset/nuPlan/exp
+#!/bin/bash
+
+export NUPLAN_MAPS_ROOT=/data/DC/dataset/nuplan/dataset/maps
+export NUPLAN_DATA_ROOT=/data/DC/dataset/nuplan/dataset
+export NUPLAN_EXP_ROOT=/data/DC/dataset/nuplan/exp
 
 export CUDA_HOME=/usr/local/cuda-11.6
 export PATH=$CUDA_HOME/bin:$PATH
