@@ -3,6 +3,9 @@ try:
     from .predictor_modules_adapter import *
 except:
     from predictor_modules_adapter import *
+from typing import Callable, List, Optional, Union
+from gameformer.layers.transformer import TransformerEncoderLayer, _get_activation_fn
+
 class SafeTransformerEncoderLayer(nn.TransformerEncoderLayer):
     def forward(self, src, src_mask=None, src_key_padding_mask=None):
         # 手动实现前向传播，添加安全检查
@@ -27,8 +30,7 @@ class SafeTransformerEncoderLayer(nn.TransformerEncoderLayer):
     
     def _ff_block(self, x):
         x = self.linear2(self.dropout(self.activation(self.linear1(x))))
-        return self.dropout2(x)
-    
+        return self.dropout2(x)  
 
 class Encoder(nn.Module):
     def __init__(self, dim=256, layers=6, heads=8, dropout=0.1):
@@ -41,7 +43,7 @@ class Encoder(nn.Module):
         self.ego_encoder = AgentEncoder(agent_dim=7)
         self.lane_encoder = VectorMapEncoder(self._lane_feature, self._lane_len)
         self.crosswalk_encoder = VectorMapEncoder(self._crosswalk_feature, self._crosswalk_len)
-        # attention_layer = nn.TransformerEncoderLayer(d_model=dim, nhead=heads, dim_feedforward=dim*4,
+        # attention_layer = TransformerEncoderLayer(dim=dim, num_heads=heads, dim_feedforward=dim*4,
         #                                              activation=F.gelu, dropout=dropout, batch_first=True)
         attention_layer = SafeTransformerEncoderLayer(d_model=dim, nhead=heads, dim_feedforward=dim*4,
                                                      activation='relu', dropout=dropout, batch_first=True,

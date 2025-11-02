@@ -31,6 +31,7 @@ class LatticePlanner:
         for edge in edges:
             paths.extend(self.depth_first_search(edge)) # [[path1(lane1, lane2, ...)], [path2], ...]
 
+
         candidate_paths = {}
 
         # extract path polyline
@@ -109,6 +110,7 @@ class LatticePlanner:
             else:
                 obstacles.append(obj.box)
 
+
         # Generate paths using state lattice
         paths = self.generate_paths(ego_state, candidate_paths)
 
@@ -163,6 +165,8 @@ class LatticePlanner:
             elif len(path_polyline) > 21:
                 sampled_index = [20]
             else:
+                print(len(path_polyline))
+                print("Error: path too short in lattice planner!")
                 sampled_index = [1]
      
             target_states = path_polyline[sampled_index].tolist()
@@ -172,32 +176,79 @@ class LatticePlanner:
                 second_stage_path = path_polyline[sampled_index[j]+1:, :2]
                 path_polyline = np.concatenate([first_stage_path, second_stage_path], axis=0)
                 new_paths.append((path_polyline, dist, path, path_len))     
+        # 检查生成的路径是否为空
+        if not new_paths:
+            logging.error("Error: No paths generated in lattice planner!")
+        # 检查生成的路径长度
+        for p in new_paths:
+            if len(p[0]) < 10:
+                logging.error("Error: Generated path is too short in lattice planner!")
+            
 
         return new_paths
 
     def calculate_cost(self, path, obstacles, vehicles):
-        # path curvature
-        curvature = self.calculate_path_curvature(path[0][0:100])
-        curvature = np.max(curvature)
+        try:
+            # 1. 检查路径有效性
+            if path is None or len(path) < 4:
+                return np.inf
+                
+            path_points = path[0]  # 路径点数组
+            if len(path_points) < 10:  # 确保路径足够长
+                return np.inf
+            
+            # 2. 路径曲率计算 - 添加边界检查
+            if len(path_points) >= 100:
+                curvature_sample = path_points[0:100]
+            else:
+                curvature_sample = path_points
+                
+            curvature = self.calculate_path_curvature(curvature_sample)
+            if len(curvature) > 0:
+                curvature_cost = np.max(curvature)
+            else:
+                curvature_cost = 0
 
-        # lane change
-        lane_change = path[1]
-        if self._just_stay_current:
-            lane_change = 5 * lane_change
+            # 3. 车道变更成本 - 添加默认值
+            lane_change = path[1] if len(path) > 1 else 0
+            if self._just_stay_current:
+                lane_change_cost = 5 * lane_change
+            else:
+                lane_change_cost = lane_change
 
-        # go to the target lane
-        target = self.check_target_lane(path[0][0:50:10], path[3], vehicles)
+            # 4. 目标车道检查 - 添加参数检查
+            if len(path) >= 4:
+                target_lane_bonus = self.check_target_lane(path_points[0:50:10], path[3], vehicles)
+            else:
+                target_lane_bonus = 0
 
-        # check obstacles
-        obstacles = self.check_obstacles(path[0][0:100:10], obstacles)
+            # 5. 障碍物检查 - 确保路径点有效
+            if len(path_points) >= 100:
+                obstacle_check_points = path_points[0:100:10]
+            else:
+                obstacle_check_points = path_points[::max(1, len(path_points)//10)]  # 均匀采样
+                
+            obstacles_cost = self.check_obstacles(obstacle_check_points, obstacles)
 
-        # out of boundary
-        out_boundary = 0 #self.check_out_boundary(path[0][:100], path[2])
-        
-        # final cost
-        cost = 10 * obstacles + 2 * out_boundary + 1 * lane_change  + 0.1 * curvature - 5 * target
+            # 6. 边界检查 - 添加路径有效性检查
+            if len(path) > 2:
+                out_boundary_cost = self.check_out_boundary(path_points[:min(100, len(path_points))], path[2])
+            else:
+                out_boundary_cost = 0
+            
+            # 最终成本计算
+            cost = (10 * obstacles_cost + 
+                    2 * out_boundary_cost + 
+                    1 * lane_change_cost + 
+                    0.1 * curvature_cost - 
+                    5 * target_lane_bonus)
 
-        return cost
+            return cost
+            
+        except Exception as e:
+            logging.error(f'Detailed error in calculate_cost: {e}')
+            logging.error(f'Path structure: {[type(x) for x in path] if path else "No path"}')
+            raise  # 重新抛出异常以便外层捕获
 
     def post_process(self, path, ego_state):
         '''Post process the selected path'''

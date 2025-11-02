@@ -1234,10 +1234,16 @@ class LlamaForCausalLM(LlamaPreTrainedModel):
             cur_iter = cur_iter
         else:
             cur_iter = getattr(cur_iter, "index", 0)
-        if cur_iter % self.llm_inf_step != 0:
-            hidden_states = self.prev_hidden_states
+
+        # if self.llm_inf_step == -1, always not use llm hidden states
+        if self.llm_inf_step == -1:
+            hidden_states = hidden_states
+        # else, use llm hidden states every llm_inf_step iterations
         else:
-            self.prev_hidden_states = hidden_states
+            if cur_iter % self.llm_inf_step != 0:
+                hidden_states = self.prev_hidden_states
+            else:
+                self.prev_hidden_states = hidden_states
         
         # use query feature instead of direct hidden_states
         ########
