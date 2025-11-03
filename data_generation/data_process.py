@@ -108,7 +108,7 @@ class DataProcessor(object):
 
         return trajectory_relative_poses
 
-    def get_instruction(self, ego_future_poses, threshold=0.7, return_prompt=False):
+    def get_instruction(self, ego_future_poses, threshold=0.5, return_prompt=False):
         dis_norm = np.linalg.norm(np.diff(ego_future_poses[:,:-1], n=1, axis=0), axis=1)
         dis_cum = np.cumsum(dis_norm, axis=0)
         
@@ -124,7 +124,7 @@ class DataProcessor(object):
                 cmd = 'turn right in '
             elif heading < -threshold:
                 cmd = 'turn left in '
-            elif d_n>0.5:
+            elif d_n>0.1:
                 cmd = 'go straight in '
             else:
                 cmd = 'stop. '
@@ -236,7 +236,7 @@ class DataProcessor(object):
                 neighbour_lane = np.array([left_lane, right_lane])
                 
                 # acc_classification
-                ego_future_state = scenario.get_ego_future_trajectory(iter, time_horizon=0.8, num_samples=1)
+                ego_future_state = scenario.get_ego_future_trajectory(iter, time_horizon=0.5, num_samples=1)
                 future_acc = [s.dynamic_car_state.rear_axle_acceleration_2d.array for s in ego_future_state][0]
                 dot_product = current_v[0] * future_acc[0] + current_v[1] * future_acc[1]
                 if dot_product>0.1:
